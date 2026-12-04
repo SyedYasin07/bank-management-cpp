@@ -2,17 +2,21 @@
 #include "Client.h"
 #include "CurrentAccount.h"
 #include "Exceptions.h"
+#include "FileStorage.h"
 #include "InputValidator.h"
 #include "SavingsAccount.h"
 #include "Transaction.h"
 #include "User.h"
 
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -334,6 +338,150 @@ void testBankTransactions() {
            "overflow deposit adds zero history entries");
 }
 
+struct TempDirGuard {
+    std::filesystem::path path;
+
+    explicit TempDirGuard(const std::string& folderName)
+        : path(std::filesystem::temp_directory_path() / folderName) {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+        std::filesystem::create_directories(path);
+    }
+
+    ~TempDirGuard() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+};
+
+void testFileStorage() {
+    TempDirGuard tempDir("bank_system_phase4_tests");
+    FileStorage storage(tempDir.path);
+
+    // 1. Missing files load cleanly without crashing
+    {
+        Bank emptyBank;
+        std::vector<User> users;
+        std::vector<LoginLogEntry> logs;
+        LoadReport report = storage.loadAll(emptyBank, users, logs);
+        expect(report.usersLoaded == 0 && report.clientsLoaded == 0 &&
+                   report.transactionsLoaded == 0 && report.loginLogsLoaded == 0 &&
+                   report.skippedCorruptedLines == 0,
+               "missing files produce empty load report without crashing");
+    }
+
+    // 2. Save via temp file and round-trip reload
+    Bank bank;
+    bank.addClient("C001", "Alice Sharma", "9876543210", "alice@example.com",
+                   "ACC1001", AccountType::Savings, 100000);
+    bank.addClient("C002", "Bob Verma", "9876543211", "bob@example.com",
+                   "ACC1002", AccountType::Current, 50000);
+    bank.withdraw("ACC1002", 80000); // Bob now at -30000 (overdraft)
+    bank.transfer("ACC1001", "ACC1002", 25000); // Alice 75000, Bob -5000; TXN0001..TXN0003
+
+    std::vector<User> users = {
+        User("admin", "admin123", UserRole::Admin),
+        User("alice", "alice123", UserRole::User, "C001")
+    };
+    std::vector<LoginLogEntry> logs = {
+        {"2026-12-04 11:10:00", "admin", "Admin", true},
+        {"2026-12-04 11:10:05", "alice", "User", false}
+    };
+
+    storage.saveAll(bank, users, logs);
+    // Save a second time to verify replacing existing .txt files via .tmp works cleanly
+    storage.saveAll(bank, users, logs);
+
+    expect(!std::filesystem::exists(tempDir.path / "users.txt.tmp"),
+           "no leftover users.txt.tmp");
+    expect(!std::filesystem::exists(tempDir.path / "clients.txt.tmp"),
+           "no leftover clients.txt.tmp");
+    expect(!std::filesystem::exists(tempDir.path / "transactions.txt.tmp"),
+           "no leftover transactions.txt.tmp");
+    expect(!std::filesystem::exists(tempDir.path / "login_logs.txt.tmp"),
+           "no leftover login_logs.txt.tmp");
+
+    Bank reloadedBank;
+    std::vector<User> reloadedUsers;
+    std::vector<LoginLogEntry> reloadedLogs;
+    LoadReport report = storage.loadAll(reloadedBank, reloadedUsers, reloadedLogs);
+
+    expect(report.usersLoaded == 2 && report.clientsLoaded == 2 &&
+               report.transactionsLoaded == 3 && report.loginLogsLoaded == 2 &&
+               report.skippedCorruptedLines == 0,
+           "round-trip loads exact counts with 0 skipped lines");
+    expect(reloadedUsers[0].getUsername() == "admin" &&
+               reloadedUsers[0].getLinkedClientId().empty(),
+           "admin with empty linkedClientId reloads cleanly");
+    expect(reloadedBank.findClientById("C002")->getAccount()->getBalancePaise() == -5000,
+           "overdraft CurrentAccount balance reloads cleanly");
+    expect(reloadedBank.getNextTransactionNumber() == 4,
+           "next transaction number restored after loading TXN0001..TXN0003");
+    expect(reloadedLogs[0].success && !reloadedLogs[1].success,
+           "login log statuses reload accurately");
+
+    // 3. Reject delimiter '|' inside fields (and preserve existing files on disk)
+    Bank badBank;
+    badBank.addClient("C009", "Bad|Name", "9876543219", "bad@example.com",
+                      "ACC1009", AccountType::Savings, 60000);
+    expectThrows<std::invalid_argument>(
+        [&] { storage.saveAll(badBank, users, logs); },
+        "saveAll rejects delimiter '|' inside client name");
+
+    std::vector<User> badUsers = {User("ad|min", "pass123", UserRole::Admin)};
+    expectThrows<std::invalid_argument>(
+        [&] { storage.saveUsers(badUsers); },
+        "saveUsers rejects delimiter '|' inside username");
+
+    std::vector<LoginLogEntry> badLogs = {{"2026-12-04", "user|x", "User", true}};
+    expectThrows<std::invalid_argument>(
+        [&] { storage.saveLoginLogs(badLogs); },
+        "saveLoginLogs rejects delimiter '|' inside username");
+
+    // 4. Corrupted lines are skipped without crashing, and TXN counter restores from max valid ID
+    {
+        std::ofstream uOut(tempDir.path / "users.txt", std::ios::trunc);
+        uOut << "admin|admin123|Admin|\n"
+             << "corrupted_only_two|fields\n"
+             << "bob|bob123|UnknownRole|C002\n"
+             << "alice|alice123|User|C001\n";
+
+        std::ofstream cOut(tempDir.path / "clients.txt", std::ios::trunc);
+        cOut << "C001|Alice|9876543210|alice@example.com|ACC1001|Savings|100000\n"
+             << "C002|LowSav|9876543211|low@example.com|ACC1002|Savings|100\n"
+             << "C003|BadNum|9876543212|bad@example.com|ACC1003|Current|123abc\n"
+             << "BAD_COL_COUNT|only|three\n";
+
+        std::ofstream tOut(tempDir.path / "transactions.txt", std::ios::trunc);
+        tOut << "TXN0002|Deposit|ACC1001|-|10000|110000|2026-12-04 11:00:00\n"
+             << "TXN0009|Withdraw|ACC1001|-|5000|105000|2026-12-04 11:01:00\n"
+             << "TXN0010|Deposit|ACC1001|-|0|105000|2026-12-04 11:02:00\n"
+             << "corrupted_txn_line\n";
+
+        std::ofstream lOut(tempDir.path / "login_logs.txt", std::ios::trunc);
+        lOut << "2026-12-04 11:00:00|admin|Admin|SUCCESS\n"
+             << "2026-12-04 11:01:00|admin|Admin|MAYBE\n"
+             << "bad_log_line\n";
+    }
+
+    Bank corruptBank;
+    std::vector<User> corruptUsers;
+    std::vector<LoginLogEntry> corruptLogs;
+    LoadReport corruptReport = storage.loadAll(corruptBank, corruptUsers, corruptLogs);
+
+    expect(corruptReport.usersLoaded == 2, "loads 2 valid users, skips 2 corrupted");
+    expect(corruptReport.clientsLoaded == 1, "loads 1 valid client, skips 3 corrupted");
+    expect(corruptReport.transactionsLoaded == 2, "loads 2 valid transactions, skips 2 corrupted");
+    expect(corruptReport.loginLogsLoaded == 1, "loads 1 valid login log, skips 2 corrupted");
+    expect(corruptReport.skippedCorruptedLines == 9, "counts all 9 corrupted lines");
+    expect(corruptBank.getNextTransactionNumber() == 10,
+           "next transaction number restored to 10 after TXN0009");
+
+    corruptBank.deposit("ACC1001", 1000);
+    expect(corruptBank.getTransactions().back().getTransactionId() == "TXN0010",
+           "next generated transaction ID after reload is TXN0010");
+}
+
 } // namespace
 
 int main() {
@@ -342,6 +490,7 @@ int main() {
     testClientUserAndTransaction();
     testBankClientManagement();
     testBankTransactions();
-    std::cout << "All Phase 1, 2 & 3 tests passed!\n";
+    testFileStorage();
+    std::cout << "All Phase 1, 2, 3 & 4 tests passed!\n";
     return 0;
 }

@@ -51,6 +51,13 @@ public:
     const std::vector<Transaction>& getTransactions() const noexcept;
     std::vector<Transaction> getTransactionsForAccount(const std::string& accountNumber) const;
 
+    void clear() noexcept;
+    void restoreTransaction(const Transaction& tx);
+    std::size_t getNextTransactionNumber() const noexcept;
+
+    static std::string accountTypeToString(AccountType type);
+    static AccountType stringToAccountType(const std::string& text);
+
 private:
     std::unordered_map<std::string, std::unique_ptr<Client>> clientsById_;
     std::unordered_map<std::string, std::string> accountToClientId_;
@@ -58,6 +65,7 @@ private:
     std::size_t nextTransactionNumber_ = 1;
 
     Client* getMutableClientByAccountOrThrow(const std::string& accountNumber);
+    static std::size_t parseTransactionNumber(const std::string& transactionId);
     static std::string formatTransactionId(std::size_t number);
     static std::string currentTimestamp();
 };

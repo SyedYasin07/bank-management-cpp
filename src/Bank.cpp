@@ -275,6 +275,40 @@ std::vector<Transaction> Bank::getTransactionsForAccount(const std::string& acco
     return result;
 }
 
+void Bank::clear() noexcept {
+    clientsById_.clear();
+    accountToClientId_.clear();
+    transactions_.clear();
+    nextTransactionNumber_ = 1;
+}
+
+void Bank::restoreTransaction(const Transaction& tx) {
+    transactions_.push_back(tx);
+    std::size_t parsedNum = parseTransactionNumber(tx.getTransactionId());
+    if (parsedNum >= nextTransactionNumber_) {
+        nextTransactionNumber_ = parsedNum + 1;
+    }
+}
+
+std::size_t Bank::getNextTransactionNumber() const noexcept {
+    return nextTransactionNumber_;
+}
+
+std::string Bank::accountTypeToString(AccountType type) {
+    return (type == AccountType::Savings) ? "Savings" : "Current";
+}
+
+AccountType Bank::stringToAccountType(const std::string& text) {
+    std::string cleaned = InputValidator::trim(text);
+    if (cleaned == "Savings") {
+        return AccountType::Savings;
+    }
+    if (cleaned == "Current") {
+        return AccountType::Current;
+    }
+    throw std::invalid_argument("Unknown account type: " + text);
+}
+
 Client* Bank::getMutableClientByAccountOrThrow(const std::string& accountNumber) {
     std::string cleanAccNum = InputValidator::trim(accountNumber);
     auto indexIt = accountToClientId_.find(cleanAccNum);
@@ -287,6 +321,22 @@ Client* Bank::getMutableClientByAccountOrThrow(const std::string& accountNumber)
         throw std::out_of_range("Client not found for account: " + cleanAccNum);
     }
     return clientIt->second.get();
+}
+
+std::size_t Bank::parseTransactionNumber(const std::string& transactionId) {
+    if (transactionId.size() <= 3 || transactionId.compare(0, 3, "TXN") != 0) {
+        return 0;
+    }
+    for (std::size_t i = 3; i < transactionId.size(); ++i) {
+        if (!std::isdigit(static_cast<unsigned char>(transactionId[i]))) {
+            return 0;
+        }
+    }
+    try {
+        return static_cast<std::size_t>(std::stoull(transactionId.substr(3)));
+    } catch (const std::exception&) {
+        return 0;
+    }
 }
 
 std::string Bank::formatTransactionId(std::size_t number) {

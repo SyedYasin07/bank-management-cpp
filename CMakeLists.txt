@@ -10,6 +10,7 @@ add_library(bank_core
     src/Bank.cpp
     src/Client.cpp
     src/CurrentAccount.cpp
+    src/FileStorage.cpp
     src/InputValidator.cpp
     src/SavingsAccount.cpp
     src/Transaction.cpp
