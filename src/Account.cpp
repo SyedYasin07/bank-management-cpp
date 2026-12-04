@@ -1,6 +1,7 @@
 #include "Account.h"
 #include "InputValidator.h"
 
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -15,6 +16,9 @@ Account::Account(std::string accountNumber, std::int64_t initialBalancePaise)
 void Account::deposit(std::int64_t amountPaise) {
     if (amountPaise <= 0) {
         throw std::invalid_argument("Deposit amount must be positive");
+    }
+    if (balancePaise_ > std::numeric_limits<std::int64_t>::max() - amountPaise) {
+        throw std::overflow_error("Account balance overflow");
     }
     balancePaise_ += amountPaise;
 }

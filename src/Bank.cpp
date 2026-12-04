@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <ctime>
+#include <iomanip>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -161,4 +165,145 @@ std::int64_t Bank::getTotalBalancePaise() const noexcept {
         total += entry.second->getAccount()->getBalancePaise();
     }
     return total;
+}
+
+void Bank::deposit(const std::string& accountNumber, std::int64_t amountPaise) {
+    if (amountPaise <= 0) {
+        throw std::invalid_argument("Deposit amount must be positive");
+    }
+
+    Client* client = getMutableClientByAccountOrThrow(accountNumber);
+    Account* account = client->getAccount();
+    account->deposit(amountPaise);
+
+    transactions_.emplace_back(formatTransactionId(nextTransactionNumber_),
+                               TransactionType::Deposit,
+                               account->getAccountNumber(),
+                               "-",
+                               amountPaise,
+                               account->getBalancePaise(),
+                               currentTimestamp());
+    ++nextTransactionNumber_;
+}
+
+void Bank::withdraw(const std::string& accountNumber, std::int64_t amountPaise) {
+    if (amountPaise <= 0) {
+        throw std::invalid_argument("Withdrawal amount must be positive");
+    }
+
+    Client* client = getMutableClientByAccountOrThrow(accountNumber);
+    Account* account = client->getAccount();
+    account->withdraw(amountPaise);
+
+    transactions_.emplace_back(formatTransactionId(nextTransactionNumber_),
+                               TransactionType::Withdraw,
+                               account->getAccountNumber(),
+                               "-",
+                               amountPaise,
+                               account->getBalancePaise(),
+                               currentTimestamp());
+    ++nextTransactionNumber_;
+}
+
+void Bank::transfer(const std::string& fromAccountNumber,
+                    const std::string& toAccountNumber,
+                    std::int64_t amountPaise) {
+    if (amountPaise <= 0) {
+        throw std::invalid_argument("Transfer amount must be positive");
+    }
+
+    std::string cleanFrom = InputValidator::trim(fromAccountNumber);
+    std::string cleanTo = InputValidator::trim(toAccountNumber);
+
+    if (cleanFrom == cleanTo) {
+        throw std::invalid_argument("Cannot transfer to the same account");
+    }
+
+    // Validate both accounts exist before modifying either balance.
+    Client* fromClient = getMutableClientByAccountOrThrow(cleanFrom);
+    Client* toClient = getMutableClientByAccountOrThrow(cleanTo);
+
+    Account* fromAcc = fromClient->getAccount();
+    Account* toAcc = toClient->getAccount();
+
+    // Prevent destination overflow so deposit() cannot fail after withdraw().
+    if (toAcc->getBalancePaise() > std::numeric_limits<std::int64_t>::max() - amountPaise) {
+        throw std::overflow_error("Destination account balance overflow");
+    }
+
+    // Pre-reserve history slots and build metadata before mutating balances.
+    // Limitation: only an extreme out-of-memory std::bad_alloc copying strings inside
+    // Transaction::Transaction() could fail after deposit().
+    transactions_.reserve(transactions_.size() + 2);
+    std::string timestamp = currentTimestamp();
+    std::string txOutId = formatTransactionId(nextTransactionNumber_);
+    std::string txInId = formatTransactionId(nextTransactionNumber_ + 1);
+
+    // Withdraw first; if this throws InsufficientBalanceException, nothing changes.
+    fromAcc->withdraw(amountPaise);
+    toAcc->deposit(amountPaise);
+
+    transactions_.emplace_back(std::move(txOutId),
+                               TransactionType::TransferOut,
+                               fromAcc->getAccountNumber(),
+                               toAcc->getAccountNumber(),
+                               amountPaise,
+                               fromAcc->getBalancePaise(),
+                               timestamp);
+    transactions_.emplace_back(std::move(txInId),
+                               TransactionType::TransferIn,
+                               toAcc->getAccountNumber(),
+                               fromAcc->getAccountNumber(),
+                               amountPaise,
+                               toAcc->getBalancePaise(),
+                               std::move(timestamp));
+    nextTransactionNumber_ += 2;
+}
+
+const std::vector<Transaction>& Bank::getTransactions() const noexcept {
+    return transactions_;
+}
+
+std::vector<Transaction> Bank::getTransactionsForAccount(const std::string& accountNumber) const {
+    std::string cleanAcc = InputValidator::trim(accountNumber);
+    std::vector<Transaction> result;
+    for (const Transaction& tx : transactions_) {
+        if (tx.getAccountNumber() == cleanAcc) {
+            result.push_back(tx);
+        }
+    }
+    return result;
+}
+
+Client* Bank::getMutableClientByAccountOrThrow(const std::string& accountNumber) {
+    std::string cleanAccNum = InputValidator::trim(accountNumber);
+    auto indexIt = accountToClientId_.find(cleanAccNum);
+    if (indexIt == accountToClientId_.end()) {
+        throw std::out_of_range("Account not found: " + cleanAccNum);
+    }
+
+    auto clientIt = clientsById_.find(indexIt->second);
+    if (clientIt == clientsById_.end()) {
+        throw std::out_of_range("Client not found for account: " + cleanAccNum);
+    }
+    return clientIt->second.get();
+}
+
+std::string Bank::formatTransactionId(std::size_t number) {
+    std::ostringstream oss;
+    oss << "TXN" << std::setw(4) << std::setfill('0') << number;
+    return oss.str();
+}
+
+std::string Bank::currentTimestamp() {
+    std::time_t now = std::time(nullptr);
+    std::tm localTm{};
+#if defined(_WIN32)
+    localtime_s(&localTm, &now);
+#else
+    localtime_r(&now, &localTm);
+#endif
+    char buffer[20];
+    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &localTm);
+    return std::string(buffer);
 }

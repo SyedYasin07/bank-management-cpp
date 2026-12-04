@@ -8,6 +8,7 @@
 #include "User.h"
 
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -219,6 +220,120 @@ void testBankClientManagement() {
     expect(bank.getTotalBalancePaise() == 50000, "total balance updates after delete");
 }
 
+void testBankTransactions() {
+    Bank bank;
+    bank.addClient("C001", "Alice", "9876543210", "alice@example.com",
+                   "ACC1001", AccountType::Savings, 100000); // Rs. 1000.00 (min Rs. 500.00)
+    bank.addClient("C002", "Bob", "9876543211", "bob@example.com",
+                   "ACC1002", AccountType::Current, 50000);  // Rs. 500.00 (overdraft Rs. 1000.00)
+
+    // 1. Valid deposit & withdraw
+    bank.deposit("ACC1001", 25000); // Alice = 125000
+    expect(bank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == 125000,
+           "deposit increases account balance");
+    expect(bank.getTransactions().size() == 1, "deposit records 1 history entry");
+
+    bank.withdraw("ACC1002", 80000); // Bob = -30000 (within overdraft)
+    expect(bank.findClientByAccountNumber("ACC1002")->getAccount()->getBalancePaise() == -30000,
+           "withdraw updates CurrentAccount into overdraft");
+    expect(bank.getTransactions().size() == 2, "withdraw records 2nd history entry");
+
+    // 2. Deposit/withdraw failure cases -> no balance change & no history entry
+    expectThrows<std::invalid_argument>(
+        [&] { bank.deposit("ACC1001", 0); }, "deposit rejects zero");
+    expectThrows<std::invalid_argument>(
+        [&] { bank.deposit("ACC1001", -500); }, "deposit rejects negative");
+    expectThrows<std::out_of_range>(
+        [&] { bank.deposit("UNKNOWN", 1000); }, "deposit rejects unknown account");
+
+    expectThrows<std::invalid_argument>(
+        [&] { bank.withdraw("ACC1001", 0); }, "withdraw rejects zero");
+    expectThrows<std::invalid_argument>(
+        [&] { bank.withdraw("ACC1001", -100); }, "withdraw rejects negative");
+    expectThrows<std::out_of_range>(
+        [&] { bank.withdraw("UNKNOWN", 1000); }, "withdraw rejects unknown account");
+    expectThrows<InsufficientBalanceException>(
+        [&] { bank.withdraw("ACC1001", 80000); }, // leaves 45000 < 50000 min
+        "withdraw rejects insufficient balance");
+
+    expect(bank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == 125000,
+           "failed deposit/withdraw leaves Alice balance unchanged");
+    expect(bank.getTransactions().size() == 2, "failed deposit/withdraw adds no history entry");
+
+    // 3. Valid transfer
+    bank.transfer("ACC1001", "ACC1002", 50000); // Alice: 75000, Bob: +20000
+    expect(bank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == 75000,
+           "transfer debits source account");
+    expect(bank.findClientByAccountNumber("ACC1002")->getAccount()->getBalancePaise() == 20000,
+           "transfer credits destination account");
+    expect(bank.getTransactions().size() == 4, "valid transfer adds TransferOut + TransferIn");
+
+    auto aliceTxs = bank.getTransactionsForAccount("ACC1001");
+    auto bobTxs = bank.getTransactionsForAccount("ACC1002");
+    expect(aliceTxs.size() == 2 && aliceTxs[1].getType() == TransactionType::TransferOut,
+           "Alice history includes TransferOut");
+    expect(bobTxs.size() == 2 && bobTxs[1].getType() == TransactionType::TransferIn,
+           "Bob history includes TransferIn");
+
+    // 4. Failed transfers: both balances unchanged & no history entry added
+    const std::int64_t aliceBefore = 75000;
+    const std::int64_t bobBefore = 20000;
+    const std::size_t txCountBefore = bank.getTransactions().size();
+
+    // 4a. Insufficient balance
+    expectThrows<InsufficientBalanceException>(
+        [&] { bank.transfer("ACC1001", "ACC1002", 30000); }, // leaves 45000 < 50000 min
+        "transfer rejects insufficient balance");
+    // 4b. Unknown source or destination account
+    expectThrows<std::out_of_range>(
+        [&] { bank.transfer("NO_SRC", "ACC1002", 1000); },
+        "transfer rejects unknown source account");
+    expectThrows<std::out_of_range>(
+        [&] { bank.transfer("ACC1001", "NO_DST", 1000); },
+        "transfer rejects unknown destination account");
+    // 4c. Same-account transfer
+    expectThrows<std::invalid_argument>(
+        [&] { bank.transfer("ACC1001", "ACC1001", 1000); },
+        "transfer rejects same-account transfer");
+    // 4d. Zero or negative amount
+    expectThrows<std::invalid_argument>(
+        [&] { bank.transfer("ACC1001", "ACC1002", 0); },
+        "transfer rejects zero amount");
+    expectThrows<std::invalid_argument>(
+        [&] { bank.transfer("ACC1001", "ACC1002", -500); },
+        "transfer rejects negative amount");
+
+    expect(bank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == aliceBefore,
+           "failed transfers leave source balance unchanged");
+    expect(bank.findClientByAccountNumber("ACC1002")->getAccount()->getBalancePaise() == bobBefore,
+           "failed transfers leave destination balance unchanged");
+    expect(bank.getTransactions().size() == txCountBefore,
+           "failed transfers add zero history entries");
+
+    // 4e. Destination balance overflow leaves source, destination, and history unchanged
+    const std::int64_t nearMaxBalance = std::numeric_limits<std::int64_t>::max() - 1000;
+    bank.addClient("C003", "Rich", "9876543212", "rich@example.com",
+                   "ACC1003", AccountType::Savings, nearMaxBalance);
+
+    expectThrows<std::overflow_error>(
+        [&] { bank.transfer("ACC1001", "ACC1003", 5000); },
+        "transfer rejects destination balance overflow");
+    expect(bank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == aliceBefore,
+           "overflow transfer leaves source balance unchanged");
+    expect(bank.findClientByAccountNumber("ACC1003")->getAccount()->getBalancePaise() == nearMaxBalance,
+           "overflow transfer leaves destination balance unchanged");
+    expect(bank.getTransactions().size() == txCountBefore,
+           "overflow transfer adds zero history entries");
+
+    expectThrows<std::overflow_error>(
+        [&] { bank.deposit("ACC1003", 5000); },
+        "direct deposit also rejects balance overflow");
+    expect(bank.findClientByAccountNumber("ACC1003")->getAccount()->getBalancePaise() == nearMaxBalance,
+           "overflow deposit leaves balance unchanged");
+    expect(bank.getTransactions().size() == txCountBefore,
+           "overflow deposit adds zero history entries");
+}
+
 } // namespace
 
 int main() {
@@ -226,6 +341,7 @@ int main() {
     testAccountsAndPolymorphism();
     testClientUserAndTransaction();
     testBankClientManagement();
-    std::cout << "All Phase 1 & 2 tests passed!\n";
+    testBankTransactions();
+    std::cout << "All Phase 1, 2 & 3 tests passed!\n";
     return 0;
 }

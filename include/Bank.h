@@ -2,6 +2,7 @@
 #define BANK_H
 
 #include "Client.h"
+#include "Transaction.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -41,9 +42,24 @@ public:
     std::size_t getClientCount() const noexcept;
     std::int64_t getTotalBalancePaise() const noexcept;
 
+    void deposit(const std::string& accountNumber, std::int64_t amountPaise);
+    void withdraw(const std::string& accountNumber, std::int64_t amountPaise);
+    void transfer(const std::string& fromAccountNumber,
+                  const std::string& toAccountNumber,
+                  std::int64_t amountPaise);
+
+    const std::vector<Transaction>& getTransactions() const noexcept;
+    std::vector<Transaction> getTransactionsForAccount(const std::string& accountNumber) const;
+
 private:
     std::unordered_map<std::string, std::unique_ptr<Client>> clientsById_;
     std::unordered_map<std::string, std::string> accountToClientId_;
+    std::vector<Transaction> transactions_;
+    std::size_t nextTransactionNumber_ = 1;
+
+    Client* getMutableClientByAccountOrThrow(const std::string& accountNumber);
+    static std::string formatTransactionId(std::size_t number);
+    static std::string currentTimestamp();
 };
 
 #endif // BANK_H
