@@ -2,6 +2,7 @@
 
 #include <cctype>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -110,6 +111,10 @@ std::int64_t InputValidator::parseRupeesToPaise(const std::string& amountText) {
         paise = (paisePart[0] - '0') * 10;
     } else if (paisePart.size() == 2) {
         paise = std::stoll(paisePart);
+    }
+
+    if (rupees > (std::numeric_limits<std::int64_t>::max() - paise) / 100) {
+        throw std::invalid_argument("Amount is too large");
     }
 
     return rupees * 100 + paise;

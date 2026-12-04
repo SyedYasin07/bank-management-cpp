@@ -1,5 +1,6 @@
 # Build output
 build/
+build_clean/
 cmake-build-*/
 
 # Runtime bank data (do not commit real data files)

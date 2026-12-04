@@ -62,6 +62,13 @@ void testInputValidator() {
         [] { InputValidator::parseRupeesToPaise("10.123"); }, "reject >2 decimals");
     expectThrows<std::invalid_argument>(
         [] { InputValidator::parseRupeesToPaise("abc"); }, "reject non-numeric");
+    expectThrows<std::invalid_argument>(
+        [] { InputValidator::parseRupeesToPaise(".50"); }, "reject missing rupee digits");
+    expectThrows<std::invalid_argument>(
+        [] { InputValidator::parseRupeesToPaise("10."); }, "reject trailing decimal without digits");
+    expectThrows<std::invalid_argument>(
+        [] { InputValidator::parseRupeesToPaise("99999999999999999"); },
+        "reject amount that overflows int64 paise");
 
     expect(InputValidator::formatPaise(15075) == "Rs. 150.75", "format positive paise");
     expect(InputValidator::formatPaise(-5000) == "-Rs. 50.00", "format negative paise");
@@ -449,6 +456,8 @@ void testFileStorage() {
 
         std::ofstream cOut(tempDir.path / "clients.txt", std::ios::trunc);
         cOut << "C001|Alice|9876543210|alice@example.com|ACC1001|Savings|100000\n"
+             << "C001|DupId|9876543219|dup@example.com|ACC9999|Savings|100000\n"
+             << "C009|DupAcc|9876543219|dup2@example.com|ACC1001|Savings|100000\n"
              << "C002|LowSav|9876543211|low@example.com|ACC1002|Savings|100\n"
              << "C003|BadNum|9876543212|bad@example.com|ACC1003|Current|123abc\n"
              << "BAD_COL_COUNT|only|three\n";
@@ -471,10 +480,10 @@ void testFileStorage() {
     LoadReport corruptReport = storage.loadAll(corruptBank, corruptUsers, corruptLogs);
 
     expect(corruptReport.usersLoaded == 2, "loads 2 valid users, skips 2 corrupted");
-    expect(corruptReport.clientsLoaded == 1, "loads 1 valid client, skips 3 corrupted");
+    expect(corruptReport.clientsLoaded == 1, "loads 1 valid client, skips 5 corrupted/duplicate");
     expect(corruptReport.transactionsLoaded == 2, "loads 2 valid transactions, skips 2 corrupted");
     expect(corruptReport.loginLogsLoaded == 1, "loads 1 valid login log, skips 2 corrupted");
-    expect(corruptReport.skippedCorruptedLines == 9, "counts all 9 corrupted lines");
+    expect(corruptReport.skippedCorruptedLines == 11, "counts all 11 corrupted/duplicate lines");
     expect(corruptBank.getNextTransactionNumber() == 10,
            "next transaction number restored to 10 after TXN0009");
 
@@ -639,6 +648,79 @@ void testPhase5LoginMenusAndRecovery() {
         expect(backupContent.find("CORRUPT_LINE_SHOULD_BE_BACKED_UP") != std::string::npos,
                "backup preserved original corrupted file before overwrite");
     }
+
+    // 5. Admin full CRUD/search/transactions & User withdraw error handling in console flow
+    {
+        Bank bank;
+        std::istringstream in(
+            "1\nadmin\nadmin123\n"
+            "2\n"           // view clients (Alice & Bob from step 3)
+            "3\nbob\n"      // search 'bob'
+            "4\nC002\nBob Kumar\n9998887776\nbob.kumar@example.com\n" // update C002
+            "2\n"           // view updated clients (shows Bob Kumar)
+            "1\nC003\nBadDupUser\n9876543213\ndup@example.com\nACC1003\nSavings\n600.00\nalice\npass123\n" // duplicate username rejected
+            "7\nACC1002\n100.00\n"  // admin withdraw from Bob (600 -> 500)
+            "8\nACC1001\nACC1002\n50.00\n" // admin transfer Alice -> Bob (1100 -> 1050, 500 -> 550)
+            "9\n"           // view all transactions
+            "10\nACC1001\n" // view ACC1001 transactions
+            "5\nC002\n"     // delete C002 (also removes bob login)
+            "0\n"           // logout
+            "1\nbob\nbob123\n" // deleted client's user can no longer log in
+            "1\nalice\nalice123\n"
+            "3\n1000.00\n"  // fails: Savings min Rs. 500 leaves only Rs. 550 withdrawable
+            "3\n50.00\n"    // succeeds: Alice 1050 -> 1000
+            "0\n0\n");
+        std::ostringstream out;
+        runConsoleApp(bank, storage, in, out);
+
+        std::string text = out.str();
+        expect(text.find("Bob Kumar") != std::string::npos, "admin updated C002 name");
+        expect(text.find("Username already exists: alice") != std::string::npos,
+               "duplicate username rejected cleanly without adding C003");
+        expect(text.find("Insufficient balance") != std::string::npos,
+               "user insufficient-balance withdraw handled without crashing");
+
+        Bank verifyBank;
+        storage.loadAll(verifyBank);
+        expect(verifyBank.findClientById("C003") == nullptr,
+               "failed duplicate-username add did not create orphan client");
+        expect(verifyBank.findClientById("C002") == nullptr, "C002 deletion persisted");
+        expect(verifyBank.findUserByUsername("bob") == nullptr, "bob user deleted with C002");
+        expect(verifyBank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == 100000,
+               "Alice final balance Rs. 1000.00 persisted");
+    }
+
+    // 6. Corrupted users.txt leaving 0 valid users still backs up BEFORE creating default admin
+    {
+        TempDirGuard badUsersDir("bank_system_phase6_corrupt_users_backup");
+        FileStorage badUsersStorage(badUsersDir.path);
+        {
+            std::ofstream uOut(badUsersDir.path / "users.txt", std::ios::trunc);
+            uOut << "CORRUPTED_USER_FILE_HEADER\n";
+        }
+
+        Bank bank;
+        std::istringstream in("0\n");
+        std::ostringstream out;
+        runConsoleApp(bank, badUsersStorage, in, out);
+
+        std::filesystem::path foundBackup;
+        for (const auto& entry : std::filesystem::directory_iterator(badUsersDir.path)) {
+            if (entry.is_directory() &&
+                entry.path().filename().string().rfind("backup_", 0) == 0) {
+                foundBackup = entry.path();
+                break;
+            }
+        }
+        expect(!foundBackup.empty(), "backup created before writing default admin");
+        std::ifstream backupUsers(foundBackup / "users.txt");
+        std::string backupContent((std::istreambuf_iterator<char>(backupUsers)),
+                                  std::istreambuf_iterator<char>());
+        expect(backupContent.find("CORRUPTED_USER_FILE_HEADER") != std::string::npos,
+               "corrupted users.txt preserved in backup before default admin overwrite");
+        expect(bank.findUserByUsername("admin") != nullptr,
+               "default admin created after backing up corrupted users.txt");
+    }
 }
 
 } // namespace
@@ -651,6 +733,6 @@ int main() {
     testBankTransactions();
     testFileStorage();
     testPhase5LoginMenusAndRecovery();
-    std::cout << "All Phase 1, 2, 3, 4 & 5 tests passed!\n";
+    std::cout << "All Phase 1-6 tests passed!\n";
     return 0;
 }
