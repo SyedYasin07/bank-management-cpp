@@ -1,3 +1,4 @@
+#include "Bank.h"
 #include "Client.h"
 #include "CurrentAccount.h"
 #include "Exceptions.h"
@@ -139,12 +140,92 @@ void testClientUserAndTransaction() {
         "Transaction rejects zero amount");
 }
 
+void testBankClientManagement() {
+    Bank bank;
+    expect(bank.getClientCount() == 0, "new bank starts with 0 clients");
+    expect(bank.getTotalBalancePaise() == 0, "new bank starts with 0 total balance");
+
+    bank.addClient("C001", "Alice Sharma", "9876543210", "alice@example.com",
+                   "ACC1001", AccountType::Savings, 100000);
+    bank.addClient("C002", "Bob Verma", "9876543211", "bob@example.com",
+                   "ACC1002", AccountType::Current, 50000);
+
+    expect(bank.getClientCount() == 2, "client count is 2 after adds");
+    expect(bank.getTotalBalancePaise() == 150000, "total balance sums both accounts");
+
+    // Lookup by client ID and account number index
+    const Client* alice = bank.findClientById("C001");
+    expect(alice != nullptr && alice->getName() == "Alice Sharma", "findClientById finds C001");
+    const Client* bobByAcc = bank.findClientByAccountNumber("ACC1002");
+    expect(bobByAcc != nullptr && bobByAcc->getClientId() == "C002",
+           "findClientByAccountNumber resolves via ID index");
+
+    // Client not found cases
+    expect(bank.findClientById("C999") == nullptr, "unknown client ID returns nullptr");
+    expect(bank.findClientByAccountNumber("ACC9999") == nullptr,
+           "unknown account number returns nullptr");
+    expectThrows<std::out_of_range>(
+        [&] { bank.updateClient("C999", "Nobody", "9876543210", "no@example.com"); },
+        "updateClient throws when client not found");
+    expectThrows<std::out_of_range>(
+        [&] { bank.deleteClient("C999"); },
+        "deleteClient throws when client not found");
+
+    // Duplicate client ID and duplicate account number
+    expectThrows<std::invalid_argument>(
+        [&] {
+            bank.addClient("C001", "Fake Alice", "9876543299", "fake@example.com",
+                           "ACC9001", AccountType::Savings, 60000);
+        },
+        "addClient rejects duplicate client ID");
+    expectThrows<std::invalid_argument>(
+        [&] {
+            bank.addClient("C003", "Charlie", "9876543299", "charlie@example.com",
+                           "ACC1001", AccountType::Savings, 60000);
+        },
+        "addClient rejects duplicate account number");
+    expect(bank.getClientCount() == 2, "failed adds leave client count unchanged");
+
+    // View all & search
+    auto all = bank.getAllClients();
+    expect(all.size() == 2 && all[0]->getClientId() == "C001" && all[1]->getClientId() == "C002",
+           "getAllClients returns sorted clients");
+
+    auto byName = bank.searchClients("sharma");
+    expect(byName.size() == 1 && byName[0]->getClientId() == "C001",
+           "searchClients matches name case-insensitively");
+    auto byAcc = bank.searchClients("acc1002");
+    expect(byAcc.size() == 1 && byAcc[0]->getClientId() == "C002",
+           "searchClients matches account number");
+    expect(bank.searchClients("   ").empty(), "empty search query returns empty vector");
+
+    // Update client (valid and atomic invalid rejection)
+    bank.updateClient("C001", "Alice Rao", "9111222333", "alice.rao@example.com");
+    expect(bank.findClientById("C001")->getName() == "Alice Rao", "updateClient updates name");
+    expect(bank.findClientById("C001")->getPhone() == "9111222333", "updateClient updates phone");
+
+    expectThrows<std::invalid_argument>(
+        [&] { bank.updateClient("C001", "Temp Name", "9111222333", "bad-email"); },
+        "updateClient rejects invalid email");
+    expect(bank.findClientById("C001")->getName() == "Alice Rao",
+           "failed updateClient does not partially overwrite name");
+
+    // Delete client cleans both client map and account index
+    bank.deleteClient("C001");
+    expect(bank.getClientCount() == 1, "deleteClient decrements client count");
+    expect(bank.findClientById("C001") == nullptr, "deleted client ID is gone");
+    expect(bank.findClientByAccountNumber("ACC1001") == nullptr,
+           "deleted client account number is removed from index");
+    expect(bank.getTotalBalancePaise() == 50000, "total balance updates after delete");
+}
+
 } // namespace
 
 int main() {
     testInputValidator();
     testAccountsAndPolymorphism();
     testClientUserAndTransaction();
-    std::cout << "All Phase 1 tests passed!\n";
+    testBankClientManagement();
+    std::cout << "All Phase 1 & 2 tests passed!\n";
     return 0;
 }

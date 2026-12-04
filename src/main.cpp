@@ -1,59 +1,46 @@
-#include "Client.h"
-#include "CurrentAccount.h"
-#include "Exceptions.h"
+#include "Bank.h"
 #include "InputValidator.h"
-#include "SavingsAccount.h"
-#include "Transaction.h"
-#include "User.h"
 
 #include <iostream>
-#include <memory>
+
+namespace {
+
+void printClients(const std::vector<const Client*>& clients) {
+    for (const Client* client : clients) {
+        const Account* acc = client->getAccount();
+        std::cout << "  " << client->getClientId()
+                  << " | " << client->getName()
+                  << " | " << acc->getAccountNumber()
+                  << " (" << acc->getAccountType() << ")"
+                  << " | " << InputValidator::formatPaise(acc->getBalancePaise()) << "\n";
+    }
+}
+
+} // namespace
 
 int main() {
-    std::cout << "=== Bank Management System (Phase 1 Smoke Demo) ===\n\n";
+    std::cout << "=== Bank Management System (Phase 2 Client Management Demo) ===\n\n";
 
-    auto savings = std::make_unique<SavingsAccount>(
-        "ACC1001", InputValidator::parseRupeesToPaise("1000.00"));
-    Client alice("C001", "Alice Sharma", "9876543210", "alice@example.com", std::move(savings));
+    Bank bank;
+    bank.addClient("C001", "Alice Sharma", "9876543210", "alice@example.com",
+                   "ACC1001", AccountType::Savings, InputValidator::parseRupeesToPaise("1000.00"));
+    bank.addClient("C002", "Bob Verma", "9876543211", "bob@example.com",
+                   "ACC1002", AccountType::Current, InputValidator::parseRupeesToPaise("500.00"));
+    bank.addClient("C003", "Charlie Rao", "9876543212", "charlie@example.com",
+                   "ACC1003", AccountType::Savings, InputValidator::parseRupeesToPaise("2500.50"));
 
-    auto current = std::make_unique<CurrentAccount>(
-        "ACC1002", InputValidator::parseRupeesToPaise("500.00"));
-    Client bob("C002", "Bob Verma", "9876543211", "bob@example.com", std::move(current));
+    std::cout << "All clients (" << bank.getClientCount() << "):\n";
+    printClients(bank.getAllClients());
+    std::cout << "Total balance: " << InputValidator::formatPaise(bank.getTotalBalancePaise()) << "\n\n";
 
-    std::cout << alice.getName() << " (" << alice.getAccount()->getAccountType() << ") "
-              << "Balance: " << InputValidator::formatPaise(alice.getAccount()->getBalancePaise())
-              << "\n";
-    std::cout << bob.getName() << " (" << bob.getAccount()->getAccountType() << ") "
-              << "Balance: " << InputValidator::formatPaise(bob.getAccount()->getBalancePaise())
-              << "\n\n";
+    bank.updateClient("C002", "Bob V. Kumar", "9998887776", "bob.kumar@example.com");
+    std::cout << "Search for 'kumar':\n";
+    printClients(bank.searchClients("kumar"));
 
-    alice.getAccount()->deposit(InputValidator::parseRupeesToPaise("250.50"));
-    std::cout << "After Rs. 250.50 deposit, Alice: "
-              << InputValidator::formatPaise(alice.getAccount()->getBalancePaise()) << "\n";
-
-    bob.getAccount()->withdraw(InputValidator::parseRupeesToPaise("900.00"));
-    std::cout << "After Rs. 900.00 overdraft withdrawal, Bob: "
-              << InputValidator::formatPaise(bob.getAccount()->getBalancePaise()) << "\n";
-
-    try {
-        alice.getAccount()->withdraw(InputValidator::parseRupeesToPaise("800.00"));
-    } catch (const InsufficientBalanceException& ex) {
-        std::cout << "Caught expected exception: " << ex.what() << "\n";
-    }
-
-    User admin("admin", "admin123", UserRole::Admin);
-    Transaction tx("TXN001",
-                   TransactionType::Deposit,
-                   alice.getAccount()->getAccountNumber(),
-                   "-",
-                   25050,
-                   alice.getAccount()->getBalancePaise(),
-                   "2026-12-04 10:55:00");
-    std::cout << "\nAdmin user: " << admin.getUsername() << " ("
-              << User::roleToString(admin.getRole()) << ")\n";
-    std::cout << "Sample TX: " << tx.getTransactionId() << " | "
-              << Transaction::typeToString(tx.getType()) << " | "
-              << InputValidator::formatPaise(tx.getAmountPaise()) << "\n";
+    bank.deleteClient("C001");
+    std::cout << "\nAfter deleting C001, remaining clients (" << bank.getClientCount() << "):\n";
+    printClients(bank.getAllClients());
+    std::cout << "New total balance: " << InputValidator::formatPaise(bank.getTotalBalancePaise()) << "\n";
 
     return 0;
 }
