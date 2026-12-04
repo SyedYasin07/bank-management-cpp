@@ -1,5 +1,6 @@
 #include "Bank.h"
 #include "Client.h"
+#include "ConsoleMenu.h"
 #include "CurrentAccount.h"
 #include "Exceptions.h"
 #include "FileStorage.h"
@@ -482,6 +483,164 @@ void testFileStorage() {
            "next generated transaction ID after reload is TXN0010");
 }
 
+void testPhase5LoginMenusAndRecovery() {
+    // 1. Unit tests for auth, access control, login logs, and deleteClient user cleanup
+    {
+        Bank bank;
+        expect(bank.ensureDefaultAdmin(), "first call creates default admin");
+        expect(!bank.ensureDefaultAdmin(), "second call does not recreate admin");
+
+        bank.addClient("C001", "Alice", "9876543210", "alice@example.com",
+                       "ACC1001", AccountType::Savings, 100000);
+        bank.addClient("C002", "Bob", "9876543211", "bob@example.com",
+                       "ACC1002", AccountType::Current, 50000);
+        User alice("alice", "alice123", UserRole::User, "C001");
+        bank.addUser(alice);
+
+        const User* adminPtr = bank.authenticate("admin", "admin123");
+        expect(adminPtr != nullptr && adminPtr->getRole() == UserRole::Admin,
+               "admin authenticates with dummy password");
+        expect(bank.authenticate("admin", "wrong") == nullptr,
+               "wrong password returns nullptr");
+        expect(bank.authenticate("nobody", "pass") == nullptr,
+               "unknown user returns nullptr");
+
+        expect(bank.getLoginLogs().size() == 3, "all 3 login attempts are logged");
+        expect(bank.getLoginLogs()[0].success && !bank.getLoginLogs()[1].success &&
+                   !bank.getLoginLogs()[2].success,
+               "login logs record true/false accurately");
+
+        expect(bank.canAccessAccount(*adminPtr, "ACC1001"), "admin can access ACC1001");
+        expect(bank.canAccessAccount(*adminPtr, "ACC1002"), "admin can access ACC1002");
+        expect(bank.canAccessAccount(alice, "ACC1001"), "user can access own ACC1001");
+        expect(!bank.canAccessAccount(alice, "ACC1002"), "user cannot access Bob's ACC1002");
+
+        bank.deleteClient("C001");
+        expect(bank.findUserByUsername("alice") == nullptr,
+               "deleting client removes linked user login");
+    }
+
+    // 2. Console flow: first run dummy admin, invalid inputs, Admin creates clients, save on every change
+    TempDirGuard tempDir("bank_system_phase5_tests");
+    FileStorage storage(tempDir.path);
+
+    {
+        Bank bank;
+        std::istringstream in(
+            "99\n"          // invalid main menu choice
+            "1\n"           // login
+            "admin\n"       // username
+            "wrongpass\n"   // failed login
+            "1\n"           // login
+            "admin\n"       // username
+            "admin123\n"    // success
+            "xyz\n"         // invalid admin menu choice
+            "1\n"           // add client C001 + user alice
+            "C001\nAlice Sharma\n9876543210\nalice@example.com\nACC1001\nSavings\n1000.00\nalice\nalice123\n"
+            "1\n"           // add client C002 + user bob
+            "C002\nBob Verma\n9876543211\nbob@example.com\nACC1002\nCurrent\n500.00\nbob\nbob123\n"
+            "11\n"          // total bank balance
+            "12\n"          // view login logs
+            "0\n"           // logout
+            "0\n"           // exit
+        );
+        std::ostringstream out;
+        runConsoleApp(bank, storage, in, out);
+
+        std::string text = out.str();
+        expect(text.find("Username: admin") != std::string::npos &&
+                   text.find("Password: admin123") != std::string::npos,
+               "first run announces dummy admin credentials");
+        expect(text.find("Invalid choice") != std::string::npos,
+               "invalid menu input is handled cleanly");
+        expect(text.find("Rs. 1500.00") != std::string::npos,
+               "admin sees total balance Rs. 1500.00");
+        expect(text.find("FAILED") != std::string::npos &&
+                   text.find("SUCCESS") != std::string::npos,
+               "admin views login logs");
+    }
+
+    // 3. User menu scoped to own account + clean exit on EOF (no infinite loop)
+    {
+        Bank bank;
+        std::istringstream in(
+            "1\n"           // login
+            "alice\n"       // user role
+            "alice123\n"
+            "9\n"           // invalid user menu choice
+            "1\n"           // view own account
+            "2\n"           // deposit to own account
+            "200.00\n"
+            "4\n"           // transfer from own account to ACC1002
+            "ACC1002\n"
+            "100.00\n"
+            "5\n"           // view own transaction history
+            // End-of-input (EOF) right here without typing 0!
+        );
+        std::ostringstream out;
+        runConsoleApp(bank, storage, in, out);
+
+        std::string text = out.str();
+        expect(text.find("User Menu (alice | Account: ACC1001)") != std::string::npos,
+               "user menu locked to alice's ACC1001");
+        expect(text.find("End of input detected. Exiting.") != std::string::npos,
+               "EOF exits cleanly without looping forever");
+
+        // Reload from disk to confirm every change was saved before EOF
+        Bank verifyBank;
+        storage.loadAll(verifyBank);
+        expect(verifyBank.findClientByAccountNumber("ACC1001")->getAccount()->getBalancePaise() == 110000,
+               "alice balance Rs. 1100.00 saved immediately");
+        expect(verifyBank.findClientByAccountNumber("ACC1002")->getAccount()->getBalancePaise() == 60000,
+               "bob balance Rs. 600.00 saved immediately");
+    }
+
+    // 4. Corrupted lines trigger warning and backup BEFORE any save overwrites files
+    {
+        TempDirGuard corruptDir("bank_system_phase5_backup_test");
+        FileStorage corruptStorage(corruptDir.path);
+
+        {
+            std::ofstream uOut(corruptDir.path / "users.txt", std::ios::trunc);
+            uOut << "admin|admin123|Admin|\n";
+
+            std::ofstream cOut(corruptDir.path / "clients.txt", std::ios::trunc);
+            cOut << "C001|Alice|9876543210|alice@example.com|ACC1001|Savings|100000\n"
+                 << "CORRUPT_LINE_SHOULD_BE_BACKED_UP\n";
+        }
+
+        Bank bank;
+        std::istringstream in(
+            "1\nadmin\nadmin123\n"
+            "6\nACC1001\n50.00\n" // deposit triggers saveAll()
+            "0\n0\n");
+        std::ostringstream out;
+        runConsoleApp(bank, corruptStorage, in, out);
+
+        std::string text = out.str();
+        expect(text.find("WARNING: Skipped 1 corrupted line(s)") != std::string::npos,
+               "warns user when corrupted lines are skipped");
+        expect(text.find("Original data files backed up to:") != std::string::npos,
+               "announces backup directory");
+
+        std::filesystem::path foundBackup;
+        for (const auto& entry : std::filesystem::directory_iterator(corruptDir.path)) {
+            if (entry.is_directory() &&
+                entry.path().filename().string().rfind("backup_", 0) == 0) {
+                foundBackup = entry.path();
+                break;
+            }
+        }
+        expect(!foundBackup.empty(), "backup folder created before saving");
+
+        std::ifstream backupClients(foundBackup / "clients.txt");
+        std::string backupContent((std::istreambuf_iterator<char>(backupClients)),
+                                  std::istreambuf_iterator<char>());
+        expect(backupContent.find("CORRUPT_LINE_SHOULD_BE_BACKED_UP") != std::string::npos,
+               "backup preserved original corrupted file before overwrite");
+    }
+}
+
 } // namespace
 
 int main() {
@@ -491,6 +650,7 @@ int main() {
     testBankClientManagement();
     testBankTransactions();
     testFileStorage();
-    std::cout << "All Phase 1, 2, 3 & 4 tests passed!\n";
+    testPhase5LoginMenusAndRecovery();
+    std::cout << "All Phase 1, 2, 3, 4 & 5 tests passed!\n";
     return 0;
 }

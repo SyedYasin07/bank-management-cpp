@@ -4,6 +4,8 @@ cmake-build-*/
 
 # Runtime bank data (do not commit real data files)
 data/*.txt
+data/*.bak
+data/backup_*/
 
 # IDE / OS noise
 .vscode/

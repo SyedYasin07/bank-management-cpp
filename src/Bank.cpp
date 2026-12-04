@@ -153,6 +153,15 @@ void Bank::deleteClient(const std::string& clientId) {
     std::string accNum = it->second->getAccount()->getAccountNumber();
     accountToClientId_.erase(accNum);
     clientsById_.erase(it);
+
+    for (auto userIt = usersByUsername_.begin(); userIt != usersByUsername_.end();) {
+        if (userIt->second.getRole() == UserRole::User &&
+            userIt->second.getLinkedClientId() == cleanId) {
+            userIt = usersByUsername_.erase(userIt);
+        } else {
+            ++userIt;
+        }
+    }
 }
 
 std::size_t Bank::getClientCount() const noexcept {
@@ -275,10 +284,97 @@ std::vector<Transaction> Bank::getTransactionsForAccount(const std::string& acco
     return result;
 }
 
+void Bank::addUser(const User& user) {
+    if (usersByUsername_.find(user.getUsername()) != usersByUsername_.end()) {
+        throw std::invalid_argument("Duplicate username: " + user.getUsername());
+    }
+    if (user.getRole() == UserRole::User &&
+        findClientById(user.getLinkedClientId()) == nullptr) {
+        throw std::out_of_range("Linked client not found: " + user.getLinkedClientId());
+    }
+    usersByUsername_.emplace(user.getUsername(), user);
+}
+
+const User* Bank::findUserByUsername(const std::string& username) const {
+    std::string cleanName = InputValidator::trim(username);
+    auto it = usersByUsername_.find(cleanName);
+    if (it == usersByUsername_.end()) {
+        return nullptr;
+    }
+    return &it->second;
+}
+
+std::vector<User> Bank::getAllUsers() const {
+    std::vector<User> result;
+    result.reserve(usersByUsername_.size());
+    for (const auto& entry : usersByUsername_) {
+        result.push_back(entry.second);
+    }
+    std::sort(result.begin(), result.end(), [](const User& a, const User& b) {
+        return a.getUsername() < b.getUsername();
+    });
+    return result;
+}
+
+const User* Bank::authenticate(const std::string& username, const std::string& password) {
+    std::string cleanName = InputValidator::trim(username);
+    auto it = usersByUsername_.find(cleanName);
+    if (it == usersByUsername_.end()) {
+        loginLogs_.push_back(LoginLogEntry{
+            currentTimestamp(),
+            cleanName.empty() ? "(empty)" : cleanName,
+            "-",
+            false
+        });
+        return nullptr;
+    }
+
+    bool ok = it->second.verifyPassword(password);
+    loginLogs_.push_back(LoginLogEntry{
+        currentTimestamp(),
+        it->second.getUsername(),
+        User::roleToString(it->second.getRole()),
+        ok
+    });
+    return ok ? &it->second : nullptr;
+}
+
+bool Bank::ensureDefaultAdmin() {
+    if (!usersByUsername_.empty()) {
+        return false;
+    }
+    usersByUsername_.emplace("admin", User("admin", "admin123", UserRole::Admin));
+    return true;
+}
+
+bool Bank::canAccessAccount(const User& user, const std::string& accountNumber) const {
+    if (user.getRole() == UserRole::Admin) {
+        return true;
+    }
+    const Client* client = getClientForUser(user);
+    if (client == nullptr) {
+        return false;
+    }
+    return client->getAccount()->getAccountNumber() == InputValidator::trim(accountNumber);
+}
+
+const Client* Bank::getClientForUser(const User& user) const {
+    if (user.getRole() != UserRole::User) {
+        return nullptr;
+    }
+    return findClientById(user.getLinkedClientId());
+}
+
+const std::vector<LoginLogEntry>& Bank::getLoginLogs() const noexcept {
+    return loginLogs_;
+}
+
 void Bank::clear() noexcept {
     clientsById_.clear();
     accountToClientId_.clear();
     transactions_.clear();
+    usersByUsername_.clear();
+    loginLogs_.clear();
     nextTransactionNumber_ = 1;
 }
 
@@ -288,6 +384,14 @@ void Bank::restoreTransaction(const Transaction& tx) {
     if (parsedNum >= nextTransactionNumber_) {
         nextTransactionNumber_ = parsedNum + 1;
     }
+}
+
+void Bank::restoreUser(const User& user) {
+    usersByUsername_.emplace(user.getUsername(), user);
+}
+
+void Bank::restoreLoginLog(const LoginLogEntry& entry) {
+    loginLogs_.push_back(entry);
 }
 
 std::size_t Bank::getNextTransactionNumber() const noexcept {

@@ -9,13 +9,6 @@
 #include <string>
 #include <vector>
 
-struct LoginLogEntry {
-    std::string timestamp;
-    std::string username;
-    std::string role;
-    bool success = false;
-};
-
 struct LoadReport {
     std::size_t usersLoaded = 0;
     std::size_t clientsLoaded = 0;
@@ -36,17 +29,26 @@ public:
     void saveClients(const Bank& bank) const;
     void saveTransactions(const Bank& bank) const;
     void saveLoginLogs(const std::vector<LoginLogEntry>& logs) const;
+
+    // Note: Each of the four .txt files is replaced individually via its own .tmp file;
+    // the four files are NOT saved together as a single atomic multi-file transaction.
     void saveAll(const Bank& bank,
                  const std::vector<User>& users,
                  const std::vector<LoginLogEntry>& logs) const;
+    void saveAll(const Bank& bank) const;
 
     std::vector<User> loadUsers(std::size_t& skippedCorruptedLines) const;
     std::size_t loadClients(Bank& bank, std::size_t& skippedCorruptedLines) const;
     std::size_t loadTransactions(Bank& bank, std::size_t& skippedCorruptedLines) const;
     std::vector<LoginLogEntry> loadLoginLogs(std::size_t& skippedCorruptedLines) const;
+
     LoadReport loadAll(Bank& bank,
                        std::vector<User>& users,
                        std::vector<LoginLogEntry>& logs) const;
+    LoadReport loadAll(Bank& bank) const;
+
+    // Copies any existing .txt data files into a timestamped backup folder before overwriting.
+    std::filesystem::path backupExistingFiles() const;
 
     static void validateField(const std::string& field, const std::string& fieldName);
 

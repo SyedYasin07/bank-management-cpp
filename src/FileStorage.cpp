@@ -1,7 +1,9 @@
 #include "FileStorage.h"
 #include "InputValidator.h"
 
+#include <array>
 #include <cstdint>
+#include <ctime>
 #include <fstream>
 #include <stdexcept>
 #include <unordered_set>
@@ -51,6 +53,8 @@ void FileStorage::saveAll(const Bank& bank,
                           const std::vector<User>& users,
                           const std::vector<LoginLogEntry>& logs) const {
     // Build and validate all lines first so a bad field does not leave partial files saved.
+    // Limitation: the four .txt files are NOT saved as one atomic multi-file transaction;
+    // an I/O failure partway through can update earlier files without updating later ones.
     auto userLines = buildUserLines(users);
     auto clientLines = buildClientLines(bank);
     auto txLines = buildTransactionLines(bank);
@@ -60,6 +64,10 @@ void FileStorage::saveAll(const Bank& bank,
     writeLinesViaTempFile(dataDirectory_ / "clients.txt", clientLines);
     writeLinesViaTempFile(dataDirectory_ / "transactions.txt", txLines);
     writeLinesViaTempFile(dataDirectory_ / "login_logs.txt", logLines);
+}
+
+void FileStorage::saveAll(const Bank& bank) const {
+    saveAll(bank, bank.getAllUsers(), bank.getLoginLogs());
 }
 
 std::vector<User> FileStorage::loadUsers(std::size_t& skippedCorruptedLines) const {
@@ -251,6 +259,54 @@ LoadReport FileStorage::loadAll(Bank& bank,
     logs = loadLoginLogs(report.skippedCorruptedLines);
     report.loginLogsLoaded = logs.size();
     return report;
+}
+
+LoadReport FileStorage::loadAll(Bank& bank) const {
+    std::vector<User> users;
+    std::vector<LoginLogEntry> logs;
+    LoadReport report = loadAll(bank, users, logs);
+
+    for (const User& user : users) {
+        bank.restoreUser(user);
+    }
+    for (const LoginLogEntry& entry : logs) {
+        bank.restoreLoginLog(entry);
+    }
+    return report;
+}
+
+std::filesystem::path FileStorage::backupExistingFiles() const {
+    std::time_t now = std::time(nullptr);
+    std::tm localTm{};
+#if defined(_WIN32)
+    localtime_s(&localTm, &now);
+#else
+    localtime_r(&now, &localTm);
+#endif
+    char stamp[20];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &localTm);
+
+    std::string baseName = std::string("backup_") + stamp;
+    std::filesystem::path backupDir = dataDirectory_ / baseName;
+    int suffix = 1;
+    while (std::filesystem::exists(backupDir)) {
+        backupDir = dataDirectory_ / (baseName + "_" + std::to_string(suffix++));
+    }
+
+    std::filesystem::create_directories(backupDir);
+
+    const std::array<const char*, 4> fileNames = {
+        "users.txt", "clients.txt", "transactions.txt", "login_logs.txt"
+    };
+    for (const char* name : fileNames) {
+        std::filesystem::path src = dataDirectory_ / name;
+        if (std::filesystem::exists(src)) {
+            std::filesystem::copy_file(
+                src, backupDir / name, std::filesystem::copy_options::overwrite_existing);
+        }
+    }
+
+    return backupDir;
 }
 
 std::vector<std::string> FileStorage::buildUserLines(const std::vector<User>& users) const {

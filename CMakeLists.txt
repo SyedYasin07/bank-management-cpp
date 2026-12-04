@@ -9,6 +9,7 @@ add_library(bank_core
     src/Account.cpp
     src/Bank.cpp
     src/Client.cpp
+    src/ConsoleMenu.cpp
     src/CurrentAccount.cpp
     src/FileStorage.cpp
     src/InputValidator.cpp

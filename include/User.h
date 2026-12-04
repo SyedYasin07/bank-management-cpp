@@ -8,6 +8,13 @@ enum class UserRole {
     User
 };
 
+struct LoginLogEntry {
+    std::string timestamp;
+    std::string username;
+    std::string role;
+    bool success = false;
+};
+
 class User {
 public:
     User(std::string username,

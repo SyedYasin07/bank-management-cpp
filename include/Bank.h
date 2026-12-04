@@ -3,6 +3,7 @@
 
 #include "Client.h"
 #include "Transaction.h"
+#include "User.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -51,23 +52,38 @@ public:
     const std::vector<Transaction>& getTransactions() const noexcept;
     std::vector<Transaction> getTransactionsForAccount(const std::string& accountNumber) const;
 
+    // User, authentication, authorization, and login log management
+    void addUser(const User& user);
+    const User* findUserByUsername(const std::string& username) const;
+    std::vector<User> getAllUsers() const;
+    const User* authenticate(const std::string& username, const std::string& password);
+    bool ensureDefaultAdmin();
+
+    bool canAccessAccount(const User& user, const std::string& accountNumber) const;
+    const Client* getClientForUser(const User& user) const;
+    const std::vector<LoginLogEntry>& getLoginLogs() const noexcept;
+
     void clear() noexcept;
     void restoreTransaction(const Transaction& tx);
+    void restoreUser(const User& user);
+    void restoreLoginLog(const LoginLogEntry& entry);
     std::size_t getNextTransactionNumber() const noexcept;
 
     static std::string accountTypeToString(AccountType type);
     static AccountType stringToAccountType(const std::string& text);
+    static std::string currentTimestamp();
 
 private:
     std::unordered_map<std::string, std::unique_ptr<Client>> clientsById_;
     std::unordered_map<std::string, std::string> accountToClientId_;
     std::vector<Transaction> transactions_;
+    std::unordered_map<std::string, User> usersByUsername_;
+    std::vector<LoginLogEntry> loginLogs_;
     std::size_t nextTransactionNumber_ = 1;
 
     Client* getMutableClientByAccountOrThrow(const std::string& accountNumber);
     static std::size_t parseTransactionNumber(const std::string& transactionId);
     static std::string formatTransactionId(std::size_t number);
-    static std::string currentTimestamp();
 };
 
 #endif // BANK_H
